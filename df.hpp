@@ -645,6 +645,29 @@ public:
       data_);
   }
 
+  // As visit(f), but f receives a read-only view of the rows selected by
+  // `subset`, with the subset's concrete form (no per-element branch).
+  // Dispatch: element type x subset form, once per call.
+  template <class F>
+  decltype(auto) visit(const Subset& subset, F&& f) const {
+    return visit([&](auto s) -> decltype(auto) {
+      return subset.visit([&](const auto& form) -> decltype(auto) {
+        return std::invoke(f, df::view(s, form));
+      });
+    });
+  }
+
+  // As visit_writable(f), but f receives a writable view of the rows
+  // selected by `subset`. Throws if the column is read-only.
+  template <class F>
+  decltype(auto) visit_writable(const Subset& subset, F&& f) const {
+    return visit_writable([&](auto s) -> decltype(auto) {
+      return subset.visit([&](const auto& form) -> decltype(auto) {
+        return std::invoke(f, df::view(s, form));
+      });
+    });
+  }
+
 private:
   std::string name_;
   Storage data_ = std::span<const double>();
@@ -674,6 +697,166 @@ inline void assert_index_column(
       );
     }
   });
+}
+
+// ---------------------------------------------------------------------------
+// DataFrame: a table of named Columns
+// ---------------------------------------------------------------------------
+//
+// A DataFrame is an ordered collection of Columns with unique, non-empty
+// names and equal lengths. Like Column it is non-owning: copying a DataFrame
+// copies the handles, not the data, so it is cheap to pass by value and the
+// data must outlive it.
+//
+// Columns are looked up by name with a linear search. Tables in this project
+// have few columns and lookups happen once per column per call, not per row;
+// in hot code, look a column up once and keep the reference.
+
+class DataFrameView;
+
+class DataFrame {
+public:
+  // The empty table: no columns, no rows.
+  DataFrame() = default;
+
+  // Throws std::invalid_argument if a name is empty or repeated, or if the
+  // columns differ in length.
+  explicit DataFrame(std::vector<Column> columns) {
+    columns_.reserve(columns.size());
+    for (auto& c : columns) {
+      add(std::move(c));
+    }
+  }
+
+  // Append a column. Throws std::invalid_argument if its name is empty or
+  // already taken, or its length differs from the table's.
+  void add(Column column) {
+    if (column.name().empty()) {
+      throw std::invalid_argument("DataFrame: column names must be non-empty");
+    }
+    if (has(column.name())) {
+      throw std::invalid_argument(
+        "DataFrame: duplicate column name `" + column.name() + "`");
+    }
+    if (!columns_.empty() && column.size() != n_rows()) {
+      std::ostringstream os;
+      os << "DataFrame: column `" << column.name() << "` has " << column.size()
+         << " rows; the table has " << n_rows();
+      throw std::invalid_argument(os.str());
+    }
+    columns_.push_back(std::move(column));
+  }
+
+  std::size_t n_rows() const noexcept {
+    return columns_.empty() ? 0 : columns_.front().size();
+  }
+  std::size_t n_cols() const noexcept { return columns_.size(); }
+
+  bool has(std::string_view name) const noexcept {
+    return find(name) != nullptr;
+  }
+
+  // The column named `name`. Throws std::invalid_argument listing the
+  // available names if there is none.
+  const Column& operator[](std::string_view name) const {
+    if (const Column* c = find(name)) {
+      return *c;
+    }
+    std::ostringstream os;
+    os << "DataFrame has no column `" << name << "`; columns:";
+    for (const auto& c : columns_) {
+      os << " `" << c.name() << "`";
+    }
+    throw std::invalid_argument(os.str());
+  }
+
+  // The j-th column, 0-based. Throws std::out_of_range if j >= n_cols().
+  const Column& column(std::size_t j) const { return columns_.at(j); }
+
+  const std::vector<Column>& columns() const noexcept { return columns_; }
+
+  std::vector<std::string> names() const {
+    std::vector<std::string> out;
+    out.reserve(columns_.size());
+    for (const auto& c : columns_) {
+      out.push_back(c.name());
+    }
+    return out;
+  }
+
+  // A new table with the named columns, in the given order. Throws like
+  // operator[] for an unknown name, or like add() for a repeated one.
+  DataFrame select(const std::vector<std::string>& names) const {
+    DataFrame out;
+    for (const auto& name : names) {
+      out.add((*this)[name]);
+    }
+    return out;
+  }
+
+  // A view of the rows selected by `subset` (by default all rows). Defined
+  // below DataFrameView. Not available on temporaries, which would dangle.
+  DataFrameView view(Subset subset) const&;
+  DataFrameView view() const&;
+  DataFrameView view(Subset subset) const&& = delete;
+  DataFrameView view() const&& = delete;
+
+private:
+  std::vector<Column> columns_;
+
+  const Column* find(std::string_view name) const noexcept {
+    for (const auto& c : columns_) {
+      if (c.name() == name) {
+        return &c;
+      }
+    }
+    return nullptr;
+  }
+};
+
+// A DataFrame seen through a Subset of its rows. Non-owning: holds a pointer
+// to the DataFrame, which must outlive the view.
+//
+// visit(name, f) / visit_writable(name, f) hand f a view of that column's
+// selected rows in its concrete element type and subset form, i.e. a
+// (Writable)ValueColumn of layer 1.
+//
+// Row indices are not bounds-checked when the view is made; call
+// assert_subset(subset, frame.n_rows()) first for untrusted input.
+class DataFrameView {
+public:
+  DataFrameView(const DataFrame& frame, Subset subset)
+    : frame_(&frame), subset_(subset) {}
+  DataFrameView(const DataFrame&& frame, Subset subset) = delete;
+
+  const DataFrame& frame() const noexcept { return *frame_; }
+  const Subset& subset() const noexcept { return subset_; }
+
+  std::size_t n_rows() const noexcept { return subset_.size(); }
+  std::size_t n_cols() const noexcept { return frame_->n_cols(); }
+  bool has(std::string_view name) const noexcept { return frame_->has(name); }
+
+  template <class F>
+  decltype(auto) visit(std::string_view name, F&& f) const {
+    return (*frame_)[name].visit(subset_, std::forward<F>(f));
+  }
+
+  template <class F>
+  decltype(auto) visit_writable(std::string_view name, F&& f) const {
+    return (*frame_)[name].visit_writable(subset_, std::forward<F>(f));
+  }
+
+private:
+  const DataFrame* frame_;
+  Subset subset_;
+};
+
+inline DataFrameView DataFrame::view(Subset subset) const& {
+  return DataFrameView(*this, subset);
+}
+
+inline DataFrameView DataFrame::view() const& {
+  return DataFrameView(*this, full_subset(n_rows()));
 }
 
 } // namespace df

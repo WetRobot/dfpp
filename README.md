@@ -90,3 +90,17 @@ We assert C++20 for std::span and concepts.
     column of non-integer elements.
   + Optional, like assert_value_column, and throws with the column name, the
     first offending row index, and its value.
+
+- **DataFrame**: a table of named `Column`s.
+  + Columns have unique, non-empty names and equal lengths; the constructor
+    and `add()` check this and throw otherwise.
+  + Non-owning, like `Column`: copying a DataFrame copies handles, not data.
+  + Lookup by name (`df["ts_fut"]`, a linear search: tables are narrow and
+    lookups happen per column, not per row), by position (`column(j)`), and
+    `select(names)` for a table with a subset of the columns.
+  + `view(subset)` gives a `DataFrameView`: the table seen through a Subset of
+    its rows (all rows by default). Not available on temporaries.
+  + `DataFrameView::visit(name, f)` and `visit_writable(name, f)` hand `f` a
+    view of that column's selected rows in its concrete element type and
+    subset form, i.e. a (Writable)ValueColumn of layer 1. The same is
+    available on a single Column as `column.visit(subset, f)`.
