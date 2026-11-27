@@ -1,9 +1,10 @@
 // Unit tests for df::ValueColumn, df::WritableValueColumn, and
-// df::assert_value_column. Self-contained: no test framework required.
+// df::assert_value_column.
 //
 // Build and run: make -C src/lexis/df/tests
 
 #include "../df.hpp"
+#include "harness.hpp"
 
 #include <array>
 #include <complex>
@@ -14,54 +15,6 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
-
-// ---------------------------------------------------------------------------
-// Minimal test harness
-// ---------------------------------------------------------------------------
-
-static int n_failed = 0;
-static int n_passed = 0;
-
-#define CHECK(expr)                                                          \
-  do {                                                                       \
-    if (expr) {                                                              \
-      ++n_passed;                                                            \
-    } else {                                                                 \
-      ++n_failed;                                                            \
-      std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #expr);   \
-    }                                                                        \
-  } while (0)
-
-// Run `stmt`; pass iff it throws std::invalid_argument whose message contains
-// every substring in `...`.
-template <class F>
-static bool throws_invalid_argument_with(F&& f, std::vector<std::string> needles) {
-  try {
-    f();
-  } catch (const std::invalid_argument& e) {
-    const std::string msg = e.what();
-    for (const auto& needle : needles) {
-      if (msg.find(needle) == std::string::npos) {
-        std::fprintf(stderr, "  message `%s` lacks `%s`\n", msg.c_str(), needle.c_str());
-        return false;
-      }
-    }
-    return true;
-  } catch (...) {
-    return false;
-  }
-  return false;
-}
-
-template <class F>
-static bool does_not_throw(F&& f) {
-  try {
-    f();
-    return true;
-  } catch (...) {
-    return false;
-  }
-}
 
 // A user-defined arithmetic type, to show the concept is not tied to
 // built-in types.
@@ -203,6 +156,5 @@ int main() {
   test_double_and_spans();
   test_non_floating_types();
 
-  std::printf("%d passed, %d failed\n", n_passed, n_failed);
-  return n_failed == 0 ? 0 : 1;
+  return report();
 }

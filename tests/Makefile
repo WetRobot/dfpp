@@ -1,13 +1,13 @@
 CXX ?= g++
 CXXFLAGS ?= -std=c++20 -Wall -Wextra -Wpedantic -Werror -g
 
-TESTS := test_value_column
+TESTS := test_value_column test_subset
 
 .PHONY: test clean
 test: $(TESTS)
 	@for t in $(TESTS); do echo "== $$t"; ./$$t || exit 1; done
 
-%: %.cpp ../df.hpp
+%: %.cpp ../df.hpp harness.hpp
 	$(CXX) $(CXXFLAGS) $< -o $@
 
 clean:

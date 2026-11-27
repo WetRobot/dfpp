@@ -15,6 +15,7 @@
 #include <concepts>
 #include <cstddef>
 #include <ranges>
+#include <span>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -131,6 +132,146 @@ void assert_value_column(
       }
       if (std::isinf(x)) {
         detail::throw_value_column_error(column_name, i, x, "an infinite value");
+      }
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Subset
+// ---------------------------------------------------------------------------
+
+// A selection of rows by position. Every form exposes the same interface:
+//   - size(): the number of selected rows;
+//   - operator[](i): the 0-based row index of the i-th selected row.
+// Code that makes views depends only on this concept, so new forms (e.g.
+// logical masks) can be added without breaking it.
+template <class S>
+concept Subset =
+  std::copy_constructible<S> &&
+  requires(const S& s, std::size_t i) {
+    { s.size() } -> std::convertible_to<std::size_t>;
+    { s[i] } -> std::convertible_to<std::size_t>;
+  };
+
+// The contiguous rows [begin, end). No index vector is materialised.
+class RangeSubset {
+public:
+  constexpr RangeSubset() = default;
+
+  // Throws std::invalid_argument if begin > end.
+  constexpr RangeSubset(std::size_t begin, std::size_t end)
+    : begin_(begin), end_(end) {
+    if (begin > end) {
+      throw_begin_after_end(begin, end);
+    }
+  }
+
+  constexpr std::size_t size() const noexcept { return end_ - begin_; }
+  constexpr std::size_t operator[](std::size_t i) const noexcept {
+    return begin_ + i;
+  }
+  constexpr std::size_t begin_row() const noexcept { return begin_; }
+  constexpr std::size_t end_row() const noexcept { return end_; }
+
+private:
+  std::size_t begin_ = 0;
+  std::size_t end_ = 0;
+
+  // Not constexpr (std::ostringstream); only reached on invalid input, which
+  // makes a constant expression ill-formed as intended.
+  [[noreturn]] static void throw_begin_after_end(std::size_t begin, std::size_t end) {
+    std::ostringstream os;
+    os << "RangeSubset: begin (" << begin << ") > end (" << end << ")";
+    throw std::invalid_argument(os.str());
+  }
+};
+
+// Rows given by a span of 0-based row indices. Non-owning: the indices must
+// outlive the subset. Indices need not be sorted or unique.
+class IndexSubset {
+public:
+  constexpr IndexSubset() = default;
+  constexpr explicit IndexSubset(std::span<const int> indices) noexcept
+    : indices_(indices) {}
+
+  constexpr std::size_t size() const noexcept { return indices_.size(); }
+  constexpr std::size_t operator[](std::size_t i) const noexcept {
+    return static_cast<std::size_t>(indices_[i]);
+  }
+  constexpr std::span<const int> indices() const noexcept { return indices_; }
+
+private:
+  std::span<const int> indices_;
+};
+
+static_assert(Subset<RangeSubset>);
+static_assert(Subset<IndexSubset>);
+
+// Construction helpers.
+
+// Index-span form.
+constexpr IndexSubset make_subset(std::span<const int> indices) noexcept {
+  return IndexSubset(indices);
+}
+
+// Begin-end form: rows [begin, end).
+constexpr RangeSubset make_subset(std::size_t begin, std::size_t end) {
+  return RangeSubset(begin, end);
+}
+
+// Default: all rows [0, n_rows). "No subset".
+constexpr RangeSubset full_subset(std::size_t n_rows) noexcept {
+  return RangeSubset(0, n_rows);
+}
+
+// Default: all rows of a sized range (e.g. a column).
+template <std::ranges::sized_range C>
+constexpr RangeSubset full_subset(const C& column) noexcept {
+  return RangeSubset(0, static_cast<std::size_t>(std::ranges::size(column)));
+}
+
+// Check that every row index selected by `subset` is in [0, n_rows). For an
+// IndexSubset this also catches negative indices (e.g. R's NA_integer_).
+//
+// Optional, like assert_value_column: views do not call it. O(1) for a
+// RangeSubset, O(size) otherwise.
+//
+// Throws std::invalid_argument naming the subset, the first offending
+// position in the subset, and the offending row index.
+template <Subset S>
+void assert_subset(
+  const S& subset,
+  std::size_t n_rows,
+  std::string_view subset_name = {}
+) {
+  auto fail = [&](std::size_t position, long long row) {
+    std::ostringstream os;
+    os << "Subset";
+    if (!subset_name.empty()) {
+      os << " `" << subset_name << "`";
+    }
+    os << " selects row index " << row << " at position " << position
+       << ", outside [0, " << n_rows << ")";
+    throw std::invalid_argument(os.str());
+  };
+  if constexpr (std::same_as<S, RangeSubset>) {
+    // An empty range selects no rows, so it is valid wherever it starts.
+    if (subset.size() > 0 && subset.end_row() > n_rows) {
+      fail(subset.size() - 1, static_cast<long long>(subset.end_row() - 1));
+    }
+  } else if constexpr (std::same_as<S, IndexSubset>) {
+    const auto idx = subset.indices();
+    for (std::size_t i = 0; i < idx.size(); ++i) {
+      if (idx[i] < 0 || static_cast<std::size_t>(idx[i]) >= n_rows) {
+        fail(i, idx[i]);
+      }
+    }
+  } else {
+    for (std::size_t i = 0; i < subset.size(); ++i) {
+      const std::size_t row = subset[i];
+      if (row >= n_rows) {
+        fail(i, static_cast<long long>(row));
       }
     }
   }
