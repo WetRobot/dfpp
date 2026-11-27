@@ -1,0 +1,62 @@
+We assert C++20 for std::span and concepts.
+
+# Goals
+
+- **Subset**: a concept (or type) which can be supplied as input when making
+  views into a df or a column. A Subset selects rows by position.
+  + A Subset is one of two forms:
+    * an index span: `std::span<const int>` of 0-based row indices. Converting
+      R's 1-based indices happens in the binding, not in df.hpp.
+    * a begin-end range: the contiguous rows `[begin, end)`, stored as two
+      integers. No index vector is materialised.
+  + Easy construction of a Subset:
+    * from a `std::span<const int>` -> index-span form.
+    * from `begin` and `end` -> begin-end form.
+    * default: the begin-end of the whole df (or column), i.e. `[0, n_rows)`.
+      This is "no subset" (use all rows) and is what a view gets when no
+      Subset is supplied. It is built without materialising `0, 1, ..., n - 1`.
+  + Both forms expose the same interface: the number of selected rows and the
+    i-th selected row index. Code that makes views depends on that interface
+    (the Subset concept), not on which form it is.
+  + Later we may add further forms, e.g. logical masks, without breaking code
+    that makes views.
+
+- **ValueColumn**: a concept for columns whose elements we do arithmetic on
+  (time scales, `lex.dur`, `h_exp`, output statistics, ...).
+  + A random-access, sized range whose element type supports `+`, `-`, `*`,
+    `/` (results convertible back to the element type), is regular, and can
+    be constructed from `0` (needed for accumulators).
+  + `std::span<const double>`, `std::vector<double>`, and spans over R or
+    numpy buffers should all satisfy it. Nothing in the concept refers to R.
+  + A writable variant (e.g. `WritableValueColumn`) adds the requirement that
+    elements can be assigned to. Used for output storage.
+
+- **assert_value_column**: a function which the user of df.hpp may call at
+  runtime to check that a ValueColumn's contents are numbers we can safely
+  add, subtract, multiply, and divide.
+  + The concept already guarantees the operations exist at compile time. This
+    function checks the values: no NaN (this also catches R's `NA_real_`) and,
+    optionally, no infinite values.
+  + Optional: nothing in df.hpp calls it implicitly. lexis.hpp or the binding
+    decides when it is worth the cost of a full pass over the column.
+  + On failure it throws (e.g. `std::invalid_argument`) with the column name,
+    the first offending row index, and its value.
+
+- **IndexColumn**: a concept for columns whose elements are used as keys or
+  positions, not for arithmetic (stratum ids, `lex.Cst` / `lex.Xst` codes,
+  merge keys, Subset contents).
+  + A random-access, sized range of integral elements which are totally
+    ordered.
+  + Index columns are never added or multiplied. Keeping this separate from
+    ValueColumn documents the role of each column and makes misuse a compile
+    error.
+
+- **assert_index_column**: a function which the user of df.hpp may call at
+  runtime to check an IndexColumn's values.
+  + All values are in `[0, n)` for a caller-supplied `n` (e.g. the number of
+    strata or the number of rows in the target df). This also catches R's
+    `NA_integer_`, which is `INT_MIN` and therefore negative.
+  + Optional extra checks: sorted (needed e.g. for `merge_df` stratum ids)
+    and unique (e.g. for a Subset).
+  + Optional, like assert_value_column, and throws with the column name, the
+    first offending row index, and its value.
