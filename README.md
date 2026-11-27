@@ -71,17 +71,22 @@ We assert C++20 for std::span and concepts.
   positions, not for arithmetic (stratum ids, `lex.Cst` / `lex.Xst` codes,
   merge keys, Subset contents).
   + A random-access, sized range of integral elements which are totally
-    ordered.
+    ordered. `bool` is excluded.
   + Index columns are never added or multiplied. Keeping this separate from
-    ValueColumn documents the role of each column and makes misuse a compile
-    error.
+    ValueColumn documents the role of each column, and passing a
+    floating-point column where an IndexColumn is required is a compile
+    error. An integer column satisfies both concepts, so the role is stated
+    by the concept a function requires.
 
 - **assert_index_column**: a function which the user of df.hpp may call at
   runtime to check an IndexColumn's values.
   + All values are in `[0, n)` for a caller-supplied `n` (e.g. the number of
     strata or the number of rows in the target df). This also catches R's
     `NA_integer_`, which is `INT_MIN` and therefore negative.
-  + Optional extra checks: sorted (needed e.g. for `merge_df` stratum ids)
-    and unique (e.g. for a Subset).
+  + Optional extra checks, via `IndexColumnAssertOptions`: sorted
+    (non-decreasing; needed e.g. for `merge_df` stratum ids) and unique
+    (e.g. for a Subset). Both together mean strictly increasing.
+  + An overload takes a `Column`, uses its name in messages, and refuses a
+    column of non-integer elements.
   + Optional, like assert_value_column, and throws with the column name, the
     first offending row index, and its value.

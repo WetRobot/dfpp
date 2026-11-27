@@ -24,6 +24,7 @@
 #include <type_traits>
 #include <utility>
 #include <variant>
+#include <vector>
 
 namespace df {
 
@@ -66,6 +67,20 @@ template <class C>
 concept WritableValueColumn =
   ValueColumn<C> &&
   std::ranges::output_range<C, std::ranges::range_value_t<C>>;
+
+// A column whose elements are used as keys or positions, not for arithmetic:
+// stratum ids, lex.Cst / lex.Xst codes, merge keys, Subset contents.
+//
+// Elements are integral (hence totally ordered); bool is excluded, as for
+// ValueColumn. Note that an integer column satisfies both concepts: the role
+// of a column is stated by the concept a function requires, and a
+// floating-point column can never be used as an IndexColumn.
+template <class C>
+concept IndexColumn =
+  std::ranges::random_access_range<C> &&
+  std::ranges::sized_range<C> &&
+  std::integral<std::ranges::range_value_t<C>> &&
+  !std::same_as<std::remove_cv_t<std::ranges::range_value_t<C>>, bool>;
 
 // ---------------------------------------------------------------------------
 // Runtime assertion
@@ -136,6 +151,95 @@ void assert_value_column(
       if (std::isinf(x)) {
         detail::throw_value_column_error(column_name, i, x, "an infinite value");
       }
+    }
+  }
+}
+
+struct IndexColumnAssertOptions {
+  // Require values in non-decreasing order (e.g. merge_df stratum ids).
+  bool sorted = false;
+  // Require every value to occur at most once (e.g. the indices of a Subset).
+  bool unique = false;
+};
+
+namespace detail {
+
+[[noreturn]] inline void throw_index_column_error(
+  std::string_view column_name,
+  const std::string& problem
+) {
+  std::ostringstream os;
+  os << "IndexColumn";
+  if (!column_name.empty()) {
+    os << " `" << column_name << "`";
+  }
+  os << ' ' << problem;
+  throw std::invalid_argument(os.str());
+}
+
+} // namespace detail
+
+// Check that the values of an IndexColumn are usable as positions in or keys
+// of something with n entries (e.g. the number of strata, or the number of
+// rows of the target df):
+//   - every value is in [0, n). This also catches R's NA_integer_, which is
+//     INT_MIN and therefore negative;
+//   - if options.sorted: values are non-decreasing;
+//   - if options.unique: no value occurs twice. With options.sorted too, this
+//     means strictly increasing.
+//
+// Optional, like assert_value_column: nothing in df.hpp calls it implicitly.
+// One pass over the column; options.unique without options.sorted also
+// allocates n bits.
+//
+// Throws std::invalid_argument naming the column, the first offending row
+// index (0-based), and its value.
+template <IndexColumn C>
+void assert_index_column(
+  const C& column,
+  std::size_t n,
+  std::string_view column_name = {},
+  IndexColumnAssertOptions options = {}
+) {
+  const auto size = static_cast<std::size_t>(std::ranges::size(column));
+  auto it = std::ranges::begin(column);
+  std::vector<bool> seen;
+  if (options.unique && !options.sorted) {
+    seen.assign(n, false);
+  }
+  for (std::size_t i = 0; i < size; ++i) {
+    const auto x = it[static_cast<std::ranges::range_difference_t<C>>(i)];
+    std::ostringstream os;
+    if (std::cmp_less(x, 0) || !std::cmp_less(x, n)) {
+      os << "contains value " << +x << " at row index " << i
+         << " (0-based), outside [0, " << n << ")";
+      detail::throw_index_column_error(column_name, os.str());
+    }
+    if (options.sorted && i > 0) {
+      const auto prev = it[static_cast<std::ranges::range_difference_t<C>>(i - 1)];
+      if (x < prev) {
+        os << "is not sorted: value " << +x << " at row index " << i
+           << " (0-based) is less than the previous value " << +prev;
+        detail::throw_index_column_error(column_name, os.str());
+      }
+      if (options.unique && x == prev) {
+        os << "contains duplicate value " << +x << " at row index " << i
+           << " (0-based), first seen at row index " << (i - 1);
+        detail::throw_index_column_error(column_name, os.str());
+      }
+    }
+    if (options.unique && !options.sorted) {
+      const auto pos = static_cast<std::size_t>(x);
+      if (seen[pos]) {
+        std::size_t first = 0;
+        while (it[static_cast<std::ranges::range_difference_t<C>>(first)] != x) {
+          ++first;
+        }
+        os << "contains duplicate value " << +x << " at row index " << i
+           << " (0-based), first seen at row index " << first;
+        detail::throw_index_column_error(column_name, os.str());
+      }
+      seen[pos] = true;
     }
   }
 }
@@ -550,6 +654,26 @@ private:
 // error message.
 inline void assert_value_column(const Column& column) {
   column.visit([&](auto s) { assert_value_column(s, column.name()); });
+}
+
+// assert_index_column for a Column: the column must hold an integral element
+// type (int), and its values are checked as for an IndexColumn, naming the
+// column in the error message.
+inline void assert_index_column(
+  const Column& column,
+  std::size_t n,
+  IndexColumnAssertOptions options = {}
+) {
+  column.visit([&](auto s) {
+    if constexpr (IndexColumn<decltype(s)>) {
+      assert_index_column(s, n, column.name(), options);
+    } else {
+      detail::throw_index_column_error(
+        column.name(),
+        "holds non-integer elements; an IndexColumn requires integers"
+      );
+    }
+  });
 }
 
 } // namespace df
