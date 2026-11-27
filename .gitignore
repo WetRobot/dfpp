@@ -1,4 +1,4 @@
 *.o
 *.so
 tests/test_*
-tests/test_*.cpp
+!tests/test_*.cpp
