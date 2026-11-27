@@ -21,6 +21,8 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <utility>
+#include <variant>
 
 namespace df {
 
@@ -141,18 +143,17 @@ void assert_value_column(
 // Subset
 // ---------------------------------------------------------------------------
 
-// A selection of rows by position. Every form exposes the same interface:
+// A selection of rows by position. There are two concrete forms,
+// RangeSubset and IndexSubset, and one class, Subset, which holds either.
+//
+// Every form exposes the same interface:
 //   - size(): the number of selected rows;
 //   - operator[](i): the 0-based row index of the i-th selected row.
-// Code that makes views depends only on this concept, so new forms (e.g.
-// logical masks) can be added without breaking it.
-template <class S>
-concept Subset =
-  std::copy_constructible<S> &&
-  requires(const S& s, std::size_t i) {
-    { s.size() } -> std::convertible_to<std::size_t>;
-    { s[i] } -> std::convertible_to<std::size_t>;
-  };
+//
+// Use Subset in interfaces (function parameters, bindings to R or Python):
+// it is one concrete type whose form is decided at run time. In hot loops,
+// call Subset::visit to dispatch once to the concrete form, so that the loop
+// body is compiled per form without a branch per element.
 
 // The contiguous rows [begin, end). No index vector is materialised.
 class RangeSubset {
@@ -205,43 +206,106 @@ private:
   std::span<const int> indices_;
 };
 
-static_assert(Subset<RangeSubset>);
-static_assert(Subset<IndexSubset>);
+// The concrete forms. A closed set: new forms (e.g. logical masks) are added
+// here, in df.hpp, together with a matching alternative in Subset.
+template <class S>
+concept SubsetForm =
+  std::same_as<std::remove_cvref_t<S>, RangeSubset> ||
+  std::same_as<std::remove_cvref_t<S>, IndexSubset>;
 
-// Construction helpers.
+// A Subset in either form.
+class Subset {
+public:
+  // The empty subset: no rows.
+  constexpr Subset() = default;
+
+  // From a concrete form. Implicit, so a RangeSubset or IndexSubset can be
+  // passed wherever a Subset is expected.
+  constexpr Subset(RangeSubset form) noexcept : form_(form) {}
+  constexpr Subset(IndexSubset form) noexcept : form_(form) {}
+
+  // Begin-end form: rows [begin, end). Throws if begin > end.
+  constexpr Subset(std::size_t begin, std::size_t end)
+    : form_(RangeSubset(begin, end)) {}
+
+  // Index-span form. Explicit, so that e.g. a std::vector<int> is never
+  // silently taken as a Subset.
+  constexpr explicit Subset(std::span<const int> indices) noexcept
+    : form_(IndexSubset(indices)) {}
+
+  // Default: all rows [0, n_rows). "No subset".
+  static constexpr Subset full(std::size_t n_rows) noexcept {
+    return Subset(RangeSubset(0, n_rows));
+  }
+
+  constexpr std::size_t size() const noexcept {
+    if (const auto* r = std::get_if<RangeSubset>(&form_)) {
+      return r->size();
+    }
+    return std::get_if<IndexSubset>(&form_)->size();
+  }
+
+  // Convenient, but branches on the form at every call. Prefer visit() in
+  // hot loops.
+  constexpr std::size_t operator[](std::size_t i) const noexcept {
+    if (const auto* r = std::get_if<RangeSubset>(&form_)) {
+      return (*r)[i];
+    }
+    return (*std::get_if<IndexSubset>(&form_))[i];
+  }
+
+  constexpr bool is_range() const noexcept {
+    return std::holds_alternative<RangeSubset>(form_);
+  }
+  constexpr bool is_index() const noexcept {
+    return std::holds_alternative<IndexSubset>(form_);
+  }
+
+  // Call f with the concrete form (const RangeSubset& or const IndexSubset&)
+  // and return its result. f is typically a generic lambda; all its
+  // instantiations must return the same type.
+  template <class F>
+  constexpr decltype(auto) visit(F&& f) const {
+    return std::visit(std::forward<F>(f), form_);
+  }
+
+private:
+  std::variant<RangeSubset, IndexSubset> form_;
+};
+
+// Construction helpers. All return a Subset.
 
 // Index-span form.
-constexpr IndexSubset make_subset(std::span<const int> indices) noexcept {
-  return IndexSubset(indices);
+constexpr Subset make_subset(std::span<const int> indices) noexcept {
+  return Subset(indices);
 }
 
 // Begin-end form: rows [begin, end).
-constexpr RangeSubset make_subset(std::size_t begin, std::size_t end) {
-  return RangeSubset(begin, end);
+constexpr Subset make_subset(std::size_t begin, std::size_t end) {
+  return Subset(begin, end);
 }
 
 // Default: all rows [0, n_rows). "No subset".
-constexpr RangeSubset full_subset(std::size_t n_rows) noexcept {
-  return RangeSubset(0, n_rows);
+constexpr Subset full_subset(std::size_t n_rows) noexcept {
+  return Subset::full(n_rows);
 }
 
 // Default: all rows of a sized range (e.g. a column).
 template <std::ranges::sized_range C>
-constexpr RangeSubset full_subset(const C& column) noexcept {
-  return RangeSubset(0, static_cast<std::size_t>(std::ranges::size(column)));
+constexpr Subset full_subset(const C& column) noexcept {
+  return Subset::full(static_cast<std::size_t>(std::ranges::size(column)));
 }
 
-// Check that every row index selected by `subset` is in [0, n_rows). For an
-// IndexSubset this also catches negative indices (e.g. R's NA_integer_).
+// Check that every row index selected by `subset` is in [0, n_rows). For the
+// index form this also catches negative indices (e.g. R's NA_integer_).
 //
-// Optional, like assert_value_column: views do not call it. O(1) for a
-// RangeSubset, O(size) otherwise.
+// Optional, like assert_value_column: views do not call it. O(1) for the
+// range form, O(size) for the index form.
 //
 // Throws std::invalid_argument naming the subset, the first offending
 // position in the subset, and the offending row index.
-template <Subset S>
-void assert_subset(
-  const S& subset,
+inline void assert_subset(
+  const Subset& subset,
   std::size_t n_rows,
   std::string_view subset_name = {}
 ) {
@@ -255,51 +319,36 @@ void assert_subset(
        << ", outside [0, " << n_rows << ")";
     throw std::invalid_argument(os.str());
   };
-  if constexpr (std::same_as<S, RangeSubset>) {
-    // An empty range selects no rows, so it is valid wherever it starts.
-    if (subset.size() > 0 && subset.end_row() > n_rows) {
-      fail(subset.size() - 1, static_cast<long long>(subset.end_row() - 1));
-    }
-  } else if constexpr (std::same_as<S, IndexSubset>) {
-    const auto idx = subset.indices();
-    for (std::size_t i = 0; i < idx.size(); ++i) {
-      if (idx[i] < 0 || static_cast<std::size_t>(idx[i]) >= n_rows) {
-        fail(i, idx[i]);
+  subset.visit([&](const auto& s) {
+    using S = std::remove_cvref_t<decltype(s)>;
+    if constexpr (std::same_as<S, RangeSubset>) {
+      // An empty range selects no rows, so it is valid wherever it starts.
+      if (s.size() > 0 && s.end_row() > n_rows) {
+        fail(s.size() - 1, static_cast<long long>(s.end_row() - 1));
+      }
+    } else {
+      static_assert(std::same_as<S, IndexSubset>);
+      const auto idx = s.indices();
+      for (std::size_t i = 0; i < idx.size(); ++i) {
+        if (idx[i] < 0 || static_cast<std::size_t>(idx[i]) >= n_rows) {
+          fail(i, idx[i]);
+        }
       }
     }
-  } else {
-    for (std::size_t i = 0; i < subset.size(); ++i) {
-      const std::size_t row = subset[i];
-      if (row >= n_rows) {
-        fail(i, static_cast<long long>(row));
-      }
-    }
-  }
+  });
 }
 
 // ---------------------------------------------------------------------------
 // Column views
 // ---------------------------------------------------------------------------
 
-// A view into a ValueColumn through a Subset: element i of the view is
-// column[subset[i]]. Nothing is copied.
-//
-// The view is itself a ValueColumn (random-access, sized, same element type),
-// so views compose and work with assert_value_column and std algorithms.
-// It is a WritableValueColumn exactly when the underlying column is: writing
-// view[i] writes column[subset[i]].
-//
-// The column must be a borrowed range: an lvalue (e.g. a std::vector) or a
-// non-owning range such as std::span. Views of temporaries that own their
-// elements are rejected at compile time, since they would dangle. The column
-// (and, for an IndexSubset, its indices) must outlive the view.
-//
-// Row indices are not bounds-checked; call assert_subset(subset, n_rows)
-// first when the subset comes from untrusted input.
-template <class C, Subset S>
-  requires ValueColumn<std::remove_reference_t<C>> &&
-           std::ranges::borrowed_range<C>
-constexpr auto view(C&& column, S subset) {
+namespace detail {
+
+template <class S>
+concept AnySubset = SubsetForm<S> || std::same_as<std::remove_cvref_t<S>, Subset>;
+
+template <class C, class S>
+constexpr auto make_view(C&& column, S subset) {
   auto base = std::views::all(std::forward<C>(column));
   using Base = decltype(base);
   return std::views::iota(std::size_t{0}, std::size_t{subset.size()}) |
@@ -309,13 +358,49 @@ constexpr auto view(C&& column, S subset) {
            });
 }
 
-// A view of all rows of the column (the default Subset).
+} // namespace detail
+
+// A view into a ValueColumn through a subset: element i of the view is
+// column[subset[i]]. Nothing is copied.
+//
+// The subset may be a Subset or one of its concrete forms (RangeSubset,
+// IndexSubset). With a concrete form, element access has no branch on the
+// form; with a Subset, each access branches (well predicted, but it may
+// prevent vectorisation). In hot loops, either pass the concrete form or
+// use Subset::visit:
+//
+//   subset.visit([&](const auto& s) {
+//     auto v = df::view(column, s);  // concrete-form view
+//     ...
+//   });
+//
+// The view is itself a ValueColumn (random-access, sized, same element type),
+// so views compose and work with assert_value_column and std algorithms.
+// It is a WritableValueColumn exactly when the underlying column is: writing
+// view[i] writes column[subset[i]].
+//
+// The column must be a borrowed range: an lvalue (e.g. a std::vector) or a
+// non-owning range such as std::span. Views of temporaries that own their
+// elements are rejected at compile time, since they would dangle. The column
+// (and, for the index form, its indices) must outlive the view.
+//
+// Row indices are not bounds-checked; call assert_subset(subset, n_rows)
+// first when the subset comes from untrusted input.
+template <class C, detail::AnySubset S>
+  requires ValueColumn<std::remove_reference_t<C>> &&
+           std::ranges::borrowed_range<C>
+constexpr auto view(C&& column, S subset) {
+  return detail::make_view(std::forward<C>(column), std::move(subset));
+}
+
+// A view of all rows of the column (the default subset). Uses the range form
+// directly, so element access has no branch.
 template <class C>
   requires ValueColumn<std::remove_reference_t<C>> &&
            std::ranges::borrowed_range<C>
 constexpr auto view(C&& column) {
-  const auto subset = full_subset(column);
-  return view(std::forward<C>(column), subset);
+  const RangeSubset all(0, static_cast<std::size_t>(std::ranges::size(column)));
+  return detail::make_view(std::forward<C>(column), all);
 }
 
 } // namespace df

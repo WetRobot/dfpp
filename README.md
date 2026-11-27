@@ -16,10 +16,16 @@ We assert C++20 for std::span and concepts.
       This is "no subset" (use all rows) and is what a view gets when no
       Subset is supplied. It is built without materialising `0, 1, ..., n - 1`.
   + Both forms expose the same interface: the number of selected rows and the
-    i-th selected row index. Code that makes views depends on that interface
-    (the Subset concept), not on which form it is.
-  + Later we may add further forms, e.g. logical masks, without breaking code
-    that makes views.
+    i-th selected row index.
+  + `Subset` is a class holding either form (`RangeSubset` or `IndexSubset`),
+    decided at run time. Interfaces (function parameters, R and Python
+    bindings) take a `Subset`. Arbitrary index containers such as
+    `std::vector<int>` are not silently accepted as a `Subset`.
+  + Hot loops use `Subset::visit` to dispatch once to the concrete form, so
+    there is no branch on the form per element.
+  + The forms are a closed set (the `SubsetForm` concept). Later we may add
+    further forms, e.g. logical masks, in df.hpp without breaking code that
+    makes views.
 
 - **ValueColumn**: a concept for columns whose elements we do arithmetic on
   (time scales, `lex.dur`, `h_exp`, output statistics, ...).

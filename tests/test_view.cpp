@@ -24,6 +24,23 @@ concept CanView = requires(C&& c) { df::view(std::forward<C>(c)); };
 template <class C>
 using ViewOf = decltype(df::view(std::declval<C>(), df::RangeSubset{}));
 
+template <class C>
+using ViewOfSubset = decltype(df::view(std::declval<C>(), df::Subset{}));
+
+// A view through the Subset class is also a (writable) ValueColumn.
+static_assert(df::ValueColumn<ViewOfSubset<std::vector<float>&>>);
+static_assert(df::WritableValueColumn<ViewOfSubset<std::vector<float>&>>);
+static_assert(!df::WritableValueColumn<ViewOfSubset<const std::vector<float>&>>);
+
+// Views accept only Subset and its forms, not arbitrary index containers.
+template <class C, class S>
+concept CanViewWith = requires(C&& c, S s) { df::view(std::forward<C>(c), s); };
+static_assert(CanViewWith<std::vector<float>&, df::Subset>);
+static_assert(CanViewWith<std::vector<float>&, df::RangeSubset>);
+static_assert(CanViewWith<std::vector<float>&, df::IndexSubset>);
+static_assert(!CanViewWith<std::vector<float>&, std::vector<int>>);
+static_assert(!CanViewWith<std::vector<float>&, std::span<const int>>);
+
 // A view is a ValueColumn with the same element type as its column.
 static_assert(df::ValueColumn<ViewOf<std::vector<float>&>>);
 static_assert(df::ValueColumn<ViewOf<std::vector<int>&>>);
@@ -82,6 +99,23 @@ static void test_multiply_and_sum_last_three() {
   const auto ia = df::view(a, df::make_subset(idx));
   const auto ib = df::view(b, df::make_subset(idx));
   CHECK(std::inner_product(ia.begin(), ia.end(), ib.begin(), T(0)) == T(500));
+
+  // Same result through the concrete forms (no branch per access).
+  const df::RangeSubset last_three_range(a.size() - 3, a.size());
+  const auto fa = df::view(a, last_three_range);
+  const auto fb = df::view(b, last_three_range);
+  CHECK(std::inner_product(fa.begin(), fa.end(), fb.begin(), T(0)) == T(500));
+
+  // Same result via Subset::visit, for both forms.
+  auto dot_via_visit = [&](const df::Subset& s) {
+    return s.visit([&](const auto& form) {
+      const auto xa = df::view(a, form);
+      const auto xb = df::view(b, form);
+      return std::inner_product(xa.begin(), xa.end(), xb.begin(), T(0));
+    });
+  };
+  CHECK(dot_via_visit(last_three) == T(500));
+  CHECK(dot_via_visit(df::make_subset(idx)) == T(500));
 
   // Order of the index span is respected.
   const std::vector<int> reversed{4, 3, 2};
