@@ -1,7 +1,7 @@
 CXX ?= g++
 CXXFLAGS ?= -std=c++20 -Wall -Wextra -Wpedantic -Werror -g
 
-TESTS := test_value_column test_subset
+TESTS := test_value_column test_subset test_view
 
 .PHONY: test clean
 test: $(TESTS)

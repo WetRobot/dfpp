@@ -277,6 +277,47 @@ void assert_subset(
   }
 }
 
+// ---------------------------------------------------------------------------
+// Column views
+// ---------------------------------------------------------------------------
+
+// A view into a ValueColumn through a Subset: element i of the view is
+// column[subset[i]]. Nothing is copied.
+//
+// The view is itself a ValueColumn (random-access, sized, same element type),
+// so views compose and work with assert_value_column and std algorithms.
+// It is a WritableValueColumn exactly when the underlying column is: writing
+// view[i] writes column[subset[i]].
+//
+// The column must be a borrowed range: an lvalue (e.g. a std::vector) or a
+// non-owning range such as std::span. Views of temporaries that own their
+// elements are rejected at compile time, since they would dangle. The column
+// (and, for an IndexSubset, its indices) must outlive the view.
+//
+// Row indices are not bounds-checked; call assert_subset(subset, n_rows)
+// first when the subset comes from untrusted input.
+template <class C, Subset S>
+  requires ValueColumn<std::remove_reference_t<C>> &&
+           std::ranges::borrowed_range<C>
+constexpr auto view(C&& column, S subset) {
+  auto base = std::views::all(std::forward<C>(column));
+  using Base = decltype(base);
+  return std::views::iota(std::size_t{0}, std::size_t{subset.size()}) |
+         std::views::transform(
+           [base, subset](std::size_t i) -> decltype(auto) {
+             return base[static_cast<std::ranges::range_difference_t<Base>>(subset[i])];
+           });
+}
+
+// A view of all rows of the column (the default Subset).
+template <class C>
+  requires ValueColumn<std::remove_reference_t<C>> &&
+           std::ranges::borrowed_range<C>
+constexpr auto view(C&& column) {
+  const auto subset = full_subset(column);
+  return view(std::forward<C>(column), subset);
+}
+
 } // namespace df
 
 #endif // LEXIS_DF_HPP
