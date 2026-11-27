@@ -14,6 +14,7 @@
 #include <cmath>
 #include <concepts>
 #include <cstddef>
+#include <functional>
 #include <ranges>
 #include <span>
 #include <sstream>
@@ -401,6 +402,154 @@ template <class C>
 constexpr auto view(C&& column) {
   const RangeSubset all(0, static_cast<std::size_t>(std::ranges::size(column)));
   return detail::make_view(std::forward<C>(column), all);
+}
+
+// ---------------------------------------------------------------------------
+// Column: the type-erased layer
+// ---------------------------------------------------------------------------
+//
+// Two layers:
+//   1. The ValueColumn concept is what algorithms require. Numeric code is
+//      templated on it and runs on vectors, spans, or views at full speed.
+//   2. Column is what a table stores and what bindings (R, Python) build. It
+//      is one concrete type holding a named, non-owning span whose element
+//      type is decided at run time. visit() hands the concrete span to code
+//      of layer 1, so dispatch happens once per column, not per element.
+//
+// Supported element types are those the bindings produce: double and int
+// (R's numeric and integer vectors). The set is closed; to add one (e.g.
+// float or std::int64_t for numpy), add it to detail::ColumnElement and to
+// Column::Storage.
+
+namespace detail {
+
+template <class T>
+concept ColumnElement = std::same_as<T, double> || std::same_as<T, int>;
+
+// A std::span over a supported element type, const or not.
+template <class S>
+concept ColumnSpan =
+  requires { typename S::element_type; } &&
+  std::same_as<S, std::span<typename S::element_type>> &&
+  ColumnElement<std::remove_const_t<typename S::element_type>>;
+
+// The dynamic-extent span over a contiguous range R, keeping constness:
+// std::vector<double>& -> std::span<double>,
+// const std::vector<double>& -> std::span<const double>,
+// std::array<int, 3>& -> std::span<int>.
+template <class R>
+using dynamic_span_of =
+  std::span<std::remove_reference_t<std::ranges::range_reference_t<R>>>;
+
+[[noreturn]] inline void throw_read_only_column(std::string_view name) {
+  std::ostringstream os;
+  os << "Column";
+  if (!name.empty()) {
+    os << " `" << name << "`";
+  }
+  os << " is read-only; a writable column was required";
+  throw std::invalid_argument(os.str());
+}
+
+} // namespace detail
+
+class Column {
+public:
+  using Storage = std::variant<
+    std::span<const double>,
+    std::span<const int>,
+    std::span<double>,
+    std::span<int>
+  >;
+
+  // An empty, read-only double column with no name.
+  Column() = default;
+
+  // From a named contiguous range of a supported element type, e.g. a
+  // std::vector<double>, a std::span<const int>, or a span over memory owned
+  // by R or numpy. Non-owning: the data must outlive the Column.
+  //
+  // Writability follows the data: a non-const std::vector<double>& or a
+  // std::span<double> gives a writable column; a const vector or a span of
+  // const elements gives a read-only one. Temporaries that own their elements
+  // (e.g. std::vector<double>{...}) are rejected, since they would dangle.
+  template <std::ranges::contiguous_range R>
+    requires std::ranges::sized_range<R> &&
+             std::ranges::borrowed_range<R> &&
+             detail::ColumnSpan<detail::dynamic_span_of<R>>
+  Column(std::string name, R&& data)
+    : name_(std::move(name)), data_(detail::dynamic_span_of<R>(data)) {}
+
+  const std::string& name() const noexcept { return name_; }
+
+  std::size_t size() const noexcept {
+    return std::visit([](auto s) { return s.size(); }, data_);
+  }
+
+  // Whether the element type is T (double or int), regardless of constness.
+  template <detail::ColumnElement T>
+  bool holds() const noexcept {
+    return std::holds_alternative<std::span<const T>>(data_) ||
+           std::holds_alternative<std::span<T>>(data_);
+  }
+
+  bool is_writable() const noexcept {
+    return std::holds_alternative<std::span<double>>(data_) ||
+           std::holds_alternative<std::span<int>>(data_);
+  }
+
+  // The same column, read-only.
+  Column as_const() const {
+    Column out;
+    out.name_ = name_;
+    out.data_ = std::visit(
+      [](auto s) -> Storage {
+        using E = std::remove_const_t<typename decltype(s)::element_type>;
+        return std::span<const E>(s);
+      },
+      data_);
+    return out;
+  }
+
+  // Call f with the data as std::span<const double> or std::span<const int>
+  // (a ValueColumn) and return its result. f is typically a generic lambda;
+  // its instantiations must all return the same type.
+  template <class F>
+  decltype(auto) visit(F&& f) const {
+    return std::visit(
+      [&](auto s) -> decltype(auto) {
+        using E = std::remove_const_t<typename decltype(s)::element_type>;
+        return std::invoke(f, std::span<const E>(s));
+      },
+      data_);
+  }
+
+  // Call f with the data as std::span<double> or std::span<int> (a
+  // WritableValueColumn). Throws std::invalid_argument naming the column if
+  // it is read-only.
+  template <class F>
+  decltype(auto) visit_writable(F&& f) const {
+    using Result = std::invoke_result_t<F&, std::span<double>>;
+    return std::visit(
+      [&](auto s) -> Result {
+        if constexpr (std::is_const_v<typename decltype(s)::element_type>) {
+          detail::throw_read_only_column(name_);
+        } else {
+          return std::invoke(f, s);
+        }
+      },
+      data_);
+  }
+
+private:
+  std::string name_;
+  Storage data_ = std::span<const double>();
+};
+
+// assert_value_column for a Column: checks its values and names it in the
+// error message.
+inline void assert_value_column(const Column& column) {
+  column.visit([&](auto s) { assert_value_column(s, column.name()); });
 }
 
 } // namespace df

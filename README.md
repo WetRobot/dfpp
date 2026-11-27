@@ -49,6 +49,24 @@ We assert C++20 for std::span and concepts.
   + On failure it throws (e.g. `std::invalid_argument`) with the column name,
     the first offending row index, and its value.
 
+- **Column**: the type-erased layer above the ValueColumn concept. Two layers:
+  1. The ValueColumn concept is what algorithms require. Numeric code is
+     templated on it and runs on vectors, spans, or views at full speed.
+  2. `Column` is what a table stores and what bindings (R, Python) build: one
+     concrete type holding a name and a non-owning span whose element type is
+     decided at run time.
+  + Supported element types are those the bindings produce: `double` and
+    `int`. The set is closed; adding one (e.g. `float` or `std::int64_t` for
+    numpy) is a change in df.hpp.
+  + Writability follows the data: a non-const container or `std::span<T>`
+    gives a writable column, const data a read-only one. `as_const()` makes a
+    read-only copy of a writable column.
+  + `visit(f)` calls `f` with a read-only span, `visit_writable(f)` with a
+    writable span (or throws if the column is read-only). Dispatch happens
+    once per column, not per element.
+  + `assert_value_column(column)` checks a Column's values and names it in
+    the error message.
+
 - **IndexColumn**: a concept for columns whose elements are used as keys or
   positions, not for arithmetic (stratum ids, `lex.Cst` / `lex.Xst` codes,
   merge keys, Subset contents).
