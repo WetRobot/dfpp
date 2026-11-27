@@ -67,12 +67,6 @@ concept WritableValueColumn =
 // Runtime assertion
 // ---------------------------------------------------------------------------
 
-struct ValueColumnAssertOptions {
-  // Infinite values are allowed by default because they have legitimate
-  // uses, e.g. an open-ended last box `]5, Inf]`. Set to false to reject them.
-  bool allow_infinite = true;
-};
-
 namespace detail {
 
 template <class T>
@@ -111,8 +105,8 @@ template <class T>
 //
 // The ValueColumn concept already guarantees at compile time that the
 // operations exist. This function checks the values at runtime:
-//   - floating-point elements: no NaN (this also catches R's NA_real_), and
-//     no infinite values unless options.allow_infinite is true.
+//   - floating-point elements: no NaN (this also catches R's NA_real_) and
+//     no infinite values.
 //   - other element types (integers, user-defined types): every value is
 //     considered valid; the function is a no-op apart from compiling.
 //
@@ -124,8 +118,7 @@ template <class T>
 template <ValueColumn C>
 void assert_value_column(
   const C& column,
-  std::string_view column_name = {},
-  ValueColumnAssertOptions options = {}
+  std::string_view column_name = {}
 ) {
   using T = std::ranges::range_value_t<C>;
   if constexpr (std::floating_point<T>) {
@@ -136,7 +129,7 @@ void assert_value_column(
       if (std::isnan(x)) {
         detail::throw_value_column_error(column_name, i, x, "NaN");
       }
-      if (!options.allow_infinite && std::isinf(x)) {
+      if (std::isinf(x)) {
         detail::throw_value_column_error(column_name, i, x, "an infinite value");
       }
     }

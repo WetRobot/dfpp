@@ -35,8 +35,9 @@ We assert C++20 for std::span and concepts.
   runtime to check that a ValueColumn's contents are numbers we can safely
   add, subtract, multiply, and divide.
   + The concept already guarantees the operations exist at compile time. This
-    function checks the values: no NaN (this also catches R's `NA_real_`) and,
-    optionally, no infinite values.
+    function checks the values: no NaN (this also catches R's `NA_real_`) and
+    no infinite values. Infinite values are always rejected; there is no
+    option to allow them.
   + Optional: nothing in df.hpp calls it implicitly. lexis.hpp or the binding
     decides when it is worth the cost of a full pass over the column.
   + On failure it throws (e.g. `std::invalid_argument`) with the column name,

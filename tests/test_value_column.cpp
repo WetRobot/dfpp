@@ -115,9 +115,6 @@ static void test_int() {
   const std::vector<int> x{0, -1, 42, std::numeric_limits<int>::min(),
                            std::numeric_limits<int>::max()};
   CHECK(does_not_throw([&] { df::assert_value_column(x, "x"); }));
-  CHECK(does_not_throw([&] {
-    df::assert_value_column(x, "x", {.allow_infinite = false});
-  }));
 
   const std::vector<int> empty;
   CHECK(does_not_throw([&] { df::assert_value_column(empty); }));
@@ -129,9 +126,6 @@ static void test_float() {
 
   const std::vector<float> ok{0.0f, -1.5f, 2.25f, 1e30f, -0.0f};
   CHECK(does_not_throw([&] { df::assert_value_column(ok, "ok"); }));
-  CHECK(does_not_throw([&] {
-    df::assert_value_column(ok, "ok", {.allow_infinite = false});
-  }));
 
   const std::vector<float> empty;
   CHECK(does_not_throw([&] { df::assert_value_column(empty); }));
@@ -142,9 +136,11 @@ static void test_float() {
     [&] { df::assert_value_column(has_nan, "h_exp"); },
     {"`h_exp`", "NaN", "row index 2"}
   ));
+
+  // NaN before infinity: the first offending value (NaN) is reported.
   CHECK(throws_invalid_argument_with(
-    [&] { df::assert_value_column(has_nan, "h_exp", {.allow_infinite = false}); },
-    {"NaN", "row index 2"}
+    [&] { df::assert_value_column(std::vector<float>{0.0f, nan, inf}); },
+    {"NaN", "row index 1"}
   ));
 
   // NaN in the first and last positions.
@@ -157,19 +153,14 @@ static void test_float() {
     {"NaN", "row index 2"}
   ));
 
-  // Infinity: allowed by default, rejected on request.
+  // Infinity is always rejected, positive and negative.
   const std::vector<float> has_inf{0.0f, 5.0f, inf, -inf};
-  CHECK(does_not_throw([&] { df::assert_value_column(has_inf, "ts_fut_stop"); }));
   CHECK(throws_invalid_argument_with(
-    [&] {
-      df::assert_value_column(has_inf, "ts_fut_stop", {.allow_infinite = false});
-    },
+    [&] { df::assert_value_column(has_inf, "ts_fut_stop"); },
     {"`ts_fut_stop`", "infinite", "row index 2", "inf"}
   ));
   CHECK(throws_invalid_argument_with(
-    [&] {
-      df::assert_value_column(std::vector<float>{-inf}, "", {.allow_infinite = false});
-    },
+    [&] { df::assert_value_column(std::vector<float>{-inf}); },
     {"infinite", "row index 0", "-inf"}
   ));
 
