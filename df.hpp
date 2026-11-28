@@ -4,8 +4,8 @@
 // random-access ranges satisfying the concepts below, e.g. std::vector,
 // std::span over memory owned by R or numpy, or std::array.
 
-#ifndef LEXIS_DF_HPP
-#define LEXIS_DF_HPP
+#ifndef DF_HPP
+#define DF_HPP
 
 #if __cplusplus < 202002L
 #error "df.hpp requires C++20 (std::span and concepts)."
@@ -861,4 +861,4 @@ inline DataFrameView DataFrame::view() const& {
 
 } // namespace df
 
-#endif // LEXIS_DF_HPP
+#endif // DF_HPP

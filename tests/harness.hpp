@@ -1,7 +1,7 @@
 // Minimal test harness shared by the df.hpp unit tests. No framework needed.
 
-#ifndef LEXIS_DF_TESTS_HARNESS_HPP
-#define LEXIS_DF_TESTS_HARNESS_HPP
+#ifndef DF_TESTS_HARNESS_HPP
+#define DF_TESTS_HARNESS_HPP
 
 #include <cstdio>
 #include <stdexcept>
@@ -57,4 +57,4 @@ inline int report() {
   return n_failed == 0 ? 0 : 1;
 }
 
-#endif // LEXIS_DF_TESTS_HARNESS_HPP
+#endif // DF_TESTS_HARNESS_HPP
