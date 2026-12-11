@@ -1,7 +1,7 @@
 // Unit tests for df::Subset, its forms df::RangeSubset and df::IndexSubset,
 // the construction helpers, and df::assert_subset.
 //
-// Build and run: make -C src/lexis/df/tests
+// Build and run (from the repository root): make -C tests
 
 #include "../df.hpp"
 #include "harness.hpp"

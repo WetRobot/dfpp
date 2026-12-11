@@ -1,7 +1,7 @@
 // Unit tests for df::Column, the type-erased layer over the ValueColumn
 // concept.
 //
-// Build and run: make -C src/lexis/df/tests
+// Build and run (from the repository root): make -C tests
 
 #include "../df.hpp"
 #include "harness.hpp"

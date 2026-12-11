@@ -1,6 +1,6 @@
 // Unit tests for df::IndexColumn and df::assert_index_column.
 //
-// Build and run: make -C src/lexis/df/tests
+// Build and run (from the repository root): make -C tests
 
 #include "../df.hpp"
 #include "harness.hpp"

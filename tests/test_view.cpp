@@ -1,6 +1,6 @@
 // Unit tests for df::view over ValueColumns and WritableValueColumns.
 //
-// Build and run: make -C src/lexis/df/tests
+// Build and run (from the repository root): make -C tests
 
 #include "../df.hpp"
 #include "harness.hpp"
